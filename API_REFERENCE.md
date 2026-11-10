@@ -2570,7 +2570,7 @@ get_hub_managed_configuration() -> HubManagedConfigurationAPI
 accept_hub_managed_configuration(fingerprint: String) -> String
 ```
 
-Accept the pending configuration the user reviewed. `fingerprint` is the one shown: an answer to a configuration that changed since is refused. Exchanges the Portal enrollment token for the Portal key when the configuration provisions one, then applies. Returns `{"success": true, "left_domain": false}` or `{"success": false, "error": "..."}`.
+Accept the pending configuration the user reviewed. `fingerprint` is the one shown: an answer to a configuration that changed since is refused. Exchanges the Portal enrollment token for the Portal key when the configuration provisions one, then applies. The acceptance is kept when the device leaves the domain: signing in to the same domain again as the same user, with the same configuration, applies it without asking (2.3.3). Returns `{"success": true, "left_domain": false}` or `{"success": false, "error": "..."}`.
 
 ### decline_hub_managed_configuration
 
@@ -2578,7 +2578,7 @@ Accept the pending configuration the user reviewed. `fingerprint` is the one sho
 decline_hub_managed_configuration(fingerprint: String) -> String
 ```
 
-Decline the pending configuration: a previously accepted one stops being enforced (values stay as they are). Declining a `required` configuration disconnects the device from the domain (`"left_domain": true`), unless the device's own policy locks the Hub enrollment, which is refused. Same envelope as `accept_hub_managed_configuration`.
+Decline the pending configuration, or (2.3.3) stop the accepted one when `fingerprint` names the configuration in force: it stops being enforced (values stay as they are), the domain's Portal key is released, and the kept acceptance is forgotten, so the next sign-in to the domain asks again. Declining or stopping a `required` configuration disconnects the device from the domain (`"left_domain": true`), unless the device's own policy locks the Hub enrollment, which is refused. Same envelope as `accept_hub_managed_configuration`.
 
 ---
 
