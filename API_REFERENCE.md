@@ -253,7 +253,10 @@ Clear the platform override and return to the actual detected platform.
 get_all_logs() -> String
 ```
 
-Returns the complete log output since initialization.
+Returns the log lines the core still holds: the same in-memory buffer as
+`get_logs_since` (the most recent 20,000 entries), not every line since
+initialization. Use `get_logs_since` to follow the log without missing or
+repeating lines.
 
 ### get_new_logs
 
