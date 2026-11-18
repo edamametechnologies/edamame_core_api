@@ -263,6 +263,24 @@ get_new_logs() -> String
 
 Returns log output since the last call to this method.
 
+Deprecated since 2.3.3: the cursor is shared by the whole process, so two readers take lines from each other. Use `get_logs_since`. Kept through 2.x.
+
+### get_logs_since
+
+```
+get_logs_since(cursor: u64) -> LogBatchAPI
+```
+
+Reads the core's in-memory log ring (its latest 20,000 entries) through a cursor the caller holds (2.3.3). Pass `0` to read everything the ring holds, then the `cursor` of the previous answer. The cursor belongs to the caller: two readers never take entries from each other, and repeating a call with the same cursor returns the same entries plus any logged since.
+
+`LogBatchAPI` fields:
+- `cursor`: the cursor to pass on the next call
+- `entries`: the entries from the cursor passed in on, oldest first. Each `LogEntryAPI` has `ts` (RFC 3339, UTC, microseconds), `level` (`ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE`), `target` (the module that logged it) and `message` (the message and the event's other fields, redacted; it may span several lines)
+- `dropped`: entries after the cursor passed in that the ring no longer holds (more were logged since that cursor than the ring keeps)
+- `instance`: an id drawn when the core's logger starts. When it changes the core restarted and the old cursor means nothing there: read again from `0`
+
+A cursor past the end of the ring (one kept across a core restart) reads from the oldest entry. Before the logger is initialized the answer is empty, with the cursor unchanged and an empty `instance`.
+
 ### unified_log
 
 ```
@@ -1397,6 +1415,9 @@ Configure the LLM provider. Supported providers:
 - `"claude"` -- Anthropic Claude (API key required)
 - `"openai"` -- OpenAI GPT (API key required)
 - `"ollama"` -- Local Ollama instance (base_url required)
+- `"bedrock"` -- Amazon Bedrock with a Bedrock API key (`api_key`), a model `id` and the region's `base_url` from `agentic_list_bedrock_models`
+
+The model's reasoning level (`agentic_set_llm_reasoning_effort`) is kept while the provider and model stay the same, and goes back to the model's default when either changes.
 
 This same call also persists optional team-delivery routing for runtime security notifications:
 - Slack bot token + separate action and escalation channels
@@ -1410,7 +1431,7 @@ This same call also persists optional team-delivery routing for runtime security
 agentic_get_llm_config() -> LLMConfigInfoAPI
 ```
 
-Returns the current LLM configuration and saved delivery-channel settings (provider, model, base_url, API key presence and value, Slack routing, Telegram routing, Telegram interactive state, and export_to_portal flag). In demo mode it reports a Portal sign-in of the demo account; no credential is created and the detection loops keep the real configuration.
+Returns the current LLM configuration and saved delivery-channel settings (provider, model, base_url, API key presence and value, Slack routing, Telegram routing, Telegram interactive state, export_to_portal flag, and since 2.3.3 `reasoning_effort`, empty for the model's default). In demo mode it reports a Portal sign-in of the demo account; no credential is created and the detection loops keep the real configuration.
 
 #### agentic_set_telegram_interactive_config
 
@@ -1427,6 +1448,33 @@ agentic_test_llm() -> LLMTestResultAPI
 ```
 
 Test connectivity and authentication with the configured LLM provider.
+
+#### agentic_set_llm_reasoning_effort
+
+```
+agentic_set_llm_reasoning_effort(reasoning_effort: String) -> bool
+```
+
+Set the reasoning level of the configured model (2.3.3): one of the levels the model offers (`reasoning_levels` in `agentic_list_bedrock_models`), or an empty string for the model's own default. Only the `bedrock` provider uses it today; the other providers ignore it. The value is not checked against the model when it is set: a new level marks the configuration as not yet tested, so run `agentic_test_llm` to confirm the model accepts it.
+
+Returns `true` when the level is saved (or was already the saved one), `false` when no LLM configuration is saved yet or the updated configuration is refused or cannot be saved. Operator surface; not an MCP tool.
+
+#### agentic_list_bedrock_models
+
+```
+agentic_list_bedrock_models(api_key: String, region: String) -> BedrockModelsAPI
+```
+
+List the Amazon Bedrock models a Bedrock API key can call in an AWS `region` (2.3.3), read from the account's own model list and inference profiles, for a model picker. Nothing is saved: to use a model, pass `provider = "bedrock"`, the key as `api_key`, the chosen `id` as `model` and the returned `base_url` to `agentic_set_llm_config`, then optionally `agentic_set_llm_reasoning_effort`, then `agentic_test_llm`.
+
+`region` must have the shape of an AWS region (`eu-west-1`: lowercase letters, digits and hyphens). Listed are the active text models of Anthropic and OpenAI, each once per system-defined inference profile that serves it, plus the model id itself when it runs on demand; grouped by vendor, newest first within a vendor. Each request to Bedrock times out after 30 seconds.
+
+`BedrockModelsAPI` fields:
+- `base_url`: the region's Bedrock runtime endpoint, to save as the configuration's `base_url` (empty when `region` is invalid)
+- `models`: `BedrockModelAPI` items, each with `id` (what to save as the model: an inference profile id, or the model id for an on-demand model), `name` (Bedrock's display name), `provider` (Bedrock's vendor name), `routing` (where the inference profile routes requests, e.g. `eu` or `global`; empty for an on-demand model), `reasoning_levels` (the levels the model takes, in Bedrock's order; empty when it offers none) and `default_reasoning` (the level to preselect)
+- `error`: empty on success; otherwise what went wrong (an invalid region, Bedrock's own reason for a refusal, with secrets scrubbed), and `models` is empty
+
+Operator surface; not an MCP tool.
 
 ### EDAMAME API Key (Headless/CLI)
 
@@ -2082,6 +2130,45 @@ This RPC is consumer-neutral by design. Known consumers:
 - **Adversarial regression fixtures**: copy raw JSON into the adversarial test corpus.
 - **Support escalation**: customer attaches raw JSON to a support ticket for offline replay.
 - **Detector forensics**: `jq '.details.debug_trace.llm_decision'` to inspect past LLM adjudication.
+
+#### set_tick_recording
+
+```
+set_tick_recording(enabled: bool, max_megabytes: u64, days: u32) -> String
+```
+
+The operator's switch for whole-tick recording (2.3.3), off by default. While on, every attack-pattern detector tick's complete inputs (sessions, file events, process facts, the dismissal context) and its deterministic result are written to a bounded ring of compressed segment files on the host, so a detector build can later be replayed offline against what the host actually saw. A recording is time-boxed and size-bounded:
+- `enabled`: `true` turns recording on, `false` turns it off (what was recorded stays on disk until `clear_tick_recording`)
+- `days`: how long the recording runs before it stops by itself, 1 to 30; required when turning it on
+- `max_megabytes`: the ring's size; `0` takes the default (2048 MiB), otherwise at least 128 and at most 16384. The oldest segments are deleted to stay under it
+
+`days` and `max_megabytes` are ignored when turning it off.
+
+Returns `{"success": true}`, or `{"success": false, "error": "..."}` when an argument is out of range, when turning it on in demo mode, when the switch could not be saved (the previous switch stays in force), or when the call does not reach the process that runs the detector (a CLI one-shot core, or a platform without detection engines). Turning it off is never refused for demo mode; it reports `success: false` only when the writer did not close its segment in time, and the switch is off regardless. Nothing is recorded while demo mode is on, while the attack-pattern detector is off, or while the recording's volume runs low on free space; `get_tick_recording_status` says why.
+
+What a recording holds: process command lines and script paths are written through the same command-line redaction as `export_attack_pattern_finding_details`, which masks known credential shapes but cannot recognise every secret passed as a plain argument; nothing else is redacted. Treat a recording as sensitive. The directory and its files are readable by the user account only (owner-only permissions on macOS and Linux; on Windows the profile's access control), which keeps other accounts out but not other processes of the same account. Operator-only: not an MCP tool (turning it on writes the host's telemetry to disk, turning it off or clearing it destroys the record of what an observed agent did).
+
+#### get_tick_recording_status
+
+```
+get_tick_recording_status() -> String
+```
+
+The tick recording's state as a JSON object (`TickRecordingStatusAPI`, 2.3.3):
+- `enabled` (the switch is on), `active` (ticks are being recorded now), `inactive_reason` (why not when `active` is false: off, expired, demo mode, detector off, not the runtime owner, low free space, repeated write failures, a clear still owed, an unusable directory; empty while active), `until` (RFC 3339 end of the recording; empty while off)
+- `directory` (where the recording is kept; empty outside the process that runs the detector), `format` (the on-disk format this build writes), `max_bytes`, `bytes_on_disk`, `segments`, `oldest_tick_at`, `newest_tick_at`, `usage_known` (false when the directory could not be read in time: `bytes_on_disk`, `segments` and `oldest_tick_at` are then unknown, not zero)
+- this process's writer counters since it started: `ticks_recorded`, `ticks_skipped_unchanged` (ticks whose inputs were the previous tick's), `ticks_dropped` (the writer was still busy with the previous tick), `segments_evicted`, `last_tick_bytes`, `avg_tick_bytes`, `last_changed_values`, `redacted_values_total` (values whose command lines the redaction changed: what was changed, not what was missed), `last_write_ms`
+- `last_error` (the last write failure; empty after a tick was written), `last_clear_error` and `clear_owed` (a clear that did not complete; see `clear_tick_recording`)
+
+Operator-only: not an MCP tool, since it names where the host's recorded telemetry is kept and whether recording is on.
+
+#### clear_tick_recording
+
+```
+clear_tick_recording() -> String
+```
+
+Delete the tick recording (2.3.3). The switch stays as it is: a recording that is on continues in a new segment once the clear is done. Returns `{"success": true}` once every segment is gone. Otherwise `{"success": false, "error": "..."}` (the directory is held by another process, a segment could not be deleted, the writer did not answer within a few seconds, or the call does not reach the process that runs the detector); the clear then stays owed: nothing is recorded meanwhile, it is retried every 30 seconds and at the next start, and `get_tick_recording_status` reports `clear_owed` and `last_clear_error` until it completes. Deleting is always possible, demo mode included. `clear_detections` with `attack_patterns: true` deletes the recording as well. Operator-only: not an MCP tool.
 
 ### Recurrence-Aware Dismissal Rules
 
