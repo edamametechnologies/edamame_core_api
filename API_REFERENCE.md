@@ -1419,8 +1419,9 @@ Configure the LLM provider. Supported providers:
 - `"openai"` -- OpenAI GPT (API key required)
 - `"ollama"` -- Local Ollama instance (base_url required)
 - `"bedrock"` -- Amazon Bedrock with a Bedrock API key (`api_key`), a model `id` and the region's `base_url` from `agentic_list_bedrock_models`
+- `"mistral"` -- Mistral AI (2.3.4) with a Mistral API key (`api_key`) and a model `id` from `agentic_list_mistral_models` (`mistral-medium-latest` is the default the app, posture and a managed policy without `LLMModel` start from). Calls go to Mistral's API (`https://api.mistral.ai/v1`) only: `base_url` is not read for this provider
 
-The model's reasoning level (`agentic_set_llm_reasoning_effort`) is kept while the provider and model stay the same, and goes back to the model's default when either changes.
+The model's reasoning level (`agentic_set_llm_reasoning_effort`) is kept while the provider and model stay the same, and goes back to the model's default when either changes, here or through an organization's managed policy (2.3.4).
 
 This same call also persists optional team-delivery routing for runtime security notifications:
 - Slack bot token + separate action and escalation channels
@@ -1458,7 +1459,7 @@ Test connectivity and authentication with the configured LLM provider.
 agentic_set_llm_reasoning_effort(reasoning_effort: String) -> bool
 ```
 
-Set the reasoning level of the configured model (2.3.3): one of the levels the model offers (`reasoning_levels` in `agentic_list_bedrock_models`), or an empty string for the model's own default. Only the `bedrock` provider uses it today; the other providers ignore it. The value is not checked against the model when it is set: a new level marks the configuration as not yet tested, so run `agentic_test_llm` to confirm the model accepts it.
+Set the reasoning level of the configured model (2.3.3): one of the levels the model offers (`reasoning_levels` in `agentic_list_bedrock_models` or, since 2.3.4, `agentic_list_mistral_models`), or an empty string for the model's own default. The `bedrock` and `mistral` providers use it; the other providers ignore it. The value is not checked against the model when it is set: a new level marks the configuration as not yet tested, so run `agentic_test_llm` to confirm the model accepts it.
 
 Returns `true` when the level is saved (or was already the saved one), `false` when no LLM configuration is saved yet or the updated configuration is refused or cannot be saved. Operator surface; not an MCP tool.
 
@@ -1476,6 +1477,25 @@ List the Amazon Bedrock models a Bedrock API key can call in an AWS `region` (2.
 - `base_url`: the region's Bedrock runtime endpoint, to save as the configuration's `base_url` (empty when `region` is invalid)
 - `models`: `BedrockModelAPI` items, each with `id` (what to save as the model: an inference profile id, or the model id for an on-demand model), `name` (Bedrock's display name), `provider` (Bedrock's vendor name), `routing` (where the inference profile routes requests, e.g. `eu` or `global`; empty for an on-demand model), `reasoning_levels` (the levels the model takes, in Bedrock's order; empty when it offers none) and `default_reasoning` (the level to preselect)
 - `error`: empty on success; otherwise what went wrong (an invalid region, Bedrock's own reason for a refusal, with secrets scrubbed), and `models` is empty
+
+Operator surface; not an MCP tool.
+
+#### agentic_list_mistral_models
+
+```
+agentic_list_mistral_models(api_key: String) -> MistralModelsAPI
+```
+
+List the Mistral models a Mistral API key can call with tools (2.3.4), read from the account's own model list (`GET https://api.mistral.ai/v1/models`), for a model picker. Nothing is saved: to use a model, pass `provider = "mistral"`, the key as `api_key` and the chosen `id` as `model` to `agentic_set_llm_config`, then optionally `agentic_set_llm_reasoning_effort`, then `agentic_test_llm`.
+
+Listed are the chat models with function calling that Mistral has not scheduled for retirement, Mistral's own and the other vendors' models the account serves, once per model whatever its aliases (`mistral-small-latest` and `mistral-small-2603` are one entry, under Mistral's own name for it), sorted by id. The request times out after 30 seconds.
+
+`MistralModelsAPI` fields:
+- `models`: `MistralModelAPI` items, each with `id` (what to save as the model), `description` (Mistral's), `reasoning_levels` (`["high"]` for a model that reasons, empty otherwise: the levels differ per model and Mistral's list does not carry them, `high` is the one every reasoning model takes), `default_reasoning` (the level to preselect: empty, the model's own default; Mistral Large 4 and GLM reason by default, Small and Medium do not), `max_context_length` (tokens) and `aliases` (every name the model answers to, `id` included: `mistral-small-latest` is `mistral-small-2603`)
+- `default_model`: the listed model to preselect, `mistral-medium-latest` under the id the list gives it; empty when the account does not list it
+- `error`: empty on success; otherwise what went wrong (Mistral's own reason for a refusal, e.g. `Mistral error 401 Unauthorized: Invalid API Key`, with secrets scrubbed), and `models` is empty
+
+`agentic_test_llm` sends the request every loop sends (a forced tool call at the saved reasoning level), so a model that cannot call tools or does not take the level fails the test with Mistral's reason (`model_rejected`), a refused key with `invalid_key`.
 
 Operator surface; not an MCP tool.
 
