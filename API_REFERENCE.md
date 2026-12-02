@@ -24,6 +24,7 @@ Methods are organized by API domain. Health-related methods are omitted from thi
 - [File Integrity Monitoring (FIM)](#file-integrity-monitoring-fim)
 - [Privacy](#privacy)
 - [Managed Configuration](#managed-configuration)
+- [Caller Check](#caller-check)
 - [Agent Visibility](#agent-visibility)
 - [MCP Server](#mcp-server)
 - [Test Utilities](#test-utilities)
@@ -66,7 +67,7 @@ Parameters:
 - `computing_enabled`: Run the score and threat computation
 - `reporting_enabled`: Report the score to the Hub
 - `community_enabled`: Join the LAN community (peer device sharing)
-- `server_enabled`: This process owns the runtime (the EDAMAME app, the posture daemon): only then are the MCP server auto-started from its saved config and session capture / the file monitor started or stopped for the agentic loops. A CLI one-shot passes `false`.
+- `server_enabled`: This process owns the runtime (the EDAMAME app, the posture daemon): only then are the MCP server auto-started from its saved config and session capture / the file monitor started or stopped for the agentic loops. A CLI one-shot passes `false`. On macOS, Windows and Linux the runtime owner also starts the core's local RPC server (the gRPC transport above); since 2.3.4 the iOS and Android builds start no RPC server, whatever this flag says.
 - `analytics_enabled`: Send product analytics
 - `demo_mode`: Serve the demo data set
 
@@ -162,9 +163,12 @@ Read-only (2.1.0). The per-host coverage record: which sensors run and since whe
 
 - `measured_at`: RFC 3339, empty when never measured.
 - `protection_enabled`: agentic protection is on.
-- `sensors`: one `SensorCoverageAPI` per sensor, with `sensor` (`packet_capture`, `file_monitor`, `helper` on the app path, `kernel_process_events`, `fim_attribution`, `credential_opens`, `transcript_observer:<agent>`, `attack_pattern_detector`, `divergence_engine`, `adjudication_model`), `state`, `detail` (an English diagnostic) and `since` (RFC 3339: when the sensor entered that state, as far as this process observed).
+- `sensors`: one `SensorCoverageAPI` per sensor, with `sensor` (`packet_capture`, `file_monitor`, `helper` on the app path, `kernel_process_events`, `fim_attribution`, `credential_opens`, `transcript_observer:<agent>`, `attack_pattern_detector`, `divergence_engine`, `adjudication_model`, and since 2.3.4 `published_params` and `open_file_names`), `state`, `detail` (an English diagnostic) and `since` (RFC 3339: when the sensor entered that state, as far as this process observed).
 - `state`: `running`, `stopped`, `starting` (2.1.1: a sensor protection relies on that is not up yet, within five minutes of protection coming on or of the process starting with protection on; since 2.2.3 also of the helper becoming usable or restarting), `degraded` (running, but not delivering what protection reads from it) or `unmeasured` (could not be checked here; never "absent").
 - `file_monitor` (2.2.3): `degraded` when the file monitor runs but file events stop arriving (a probe file the monitor creates every 30 seconds did not come back within 45 seconds); `unmeasured` when the helper did not answer the status read. With a helper older than 2.2.3 the detail says that event delivery is not measured.
+- `published_params` (2.3.4): whether this process and, on the app path, the helper read every entry of the published detection params. `degraded` when a detection entry the build cannot read was skipped (the detail names the model, the list and the count); `running` when every entry was read, or when only relief or informational entries were skipped (a skipped relief entry relieves nothing); `unmeasured` when the helper's copy could not be read.
+- `open_file_names` (2.3.4): the naming of the open files the detector's live scan read. `degraded` while the reader's last batch reached its host-wide limit of waiting name queries; `running` otherwise, the detail counting the processes read partially (their files are unmeasured on their own sessions); `unmeasured` before the first batch, or when the reader does not report its queries (a helper older than 2.3.4).
+- Neither 2.3.4 row is in `degraded`: neither raises a notification.
 - `degraded`: the sensors protection relies on (`packet_capture`, `file_monitor`, `kernel_process_events`, `fim_attribution`, `helper`) that are stopped or degraded while protection is on. Empty while protection is off; a `starting` sensor is not in it. Each new non-empty set raises one `monitoring_degraded` notification; since 2.2.3, when a set that raised one empties while protection stays on, one `monitoring_restored` notification follows.
 
 ### get_model_authenticity_status
@@ -178,7 +182,7 @@ Read-only (2.0.3). Threat-model signatures: every process that downloads a model
 - `local`: this process (the app's core, posture or the cli), a `ModelAuthenticitySnapshotAPI`:
   - `enforced`: downloads are verified.
   - `exec_sequence` / `data_sequence`: highest manifest sequence accepted per scope; the embedded rollback floor until a newer manifest verifies, 0 when not enforced.
-  - `models`: the models the process initialized (the threat model is always listed), each with `file_name`, `scope` (`exec` for `threatmodel-*.json`, whose scripts run; `data` for everything else), `provenance` (`embedded`, `custom` = set locally, `downloaded` = not authenticated, `downloaded_verified`) and `last_authenticity_error` (why the last download was refused, empty when it was not).
+  - `models`: the models the process initialized (the threat model is always listed), each with `file_name`, `scope` (`exec` for `threatmodel-*.json`, whose scripts run; `data` for everything else), `provenance` (`embedded`, `custom` = set locally, `downloaded` = not authenticated, `downloaded_verified`, and since 2.3.4 `stored_verified` = a verified download kept from an earlier run, verified again against its kept signed manifest at this start) and `last_authenticity_error` (why the last download was refused, empty when it was not).
 - `helper`: the same snapshot from the helper, which runs the elevated threat-model scripts from its own copy and refreshes its capture lists itself; present when a helper of `first_verifying_helper_version` or later answered.
 - `helper_verification`: `not_applicable` (no helper: standalone, iOS, Android), `unknown` (the helper has not answered), `verifying`, or `not_verifying` (the helper predates verification and runs whatever the repository serves; the app then shows the `helper_unverified_models` notification).
 - `helper_version`: the helper's version, empty when unknown.
@@ -1635,7 +1639,7 @@ Mark all actions as read.
 oauth_signin_internal() -> String
 ```
 
-Initiate OAuth 2.0 sign-in for the Internal LLM provider. Opens the browser for authentication and waits (up to 300 s) for the loopback callback on `127.0.0.1:8765`. On iOS and Android core cannot open a browser: it parks the authorize URL for `oauth_take_browser_url` instead. Signing in never turns a loop on (only `agentic_set_protection` does); if protection is already on, the Assistant starts working with the new session. Returns status message.
+Initiate OAuth 2.0 sign-in for the Internal LLM provider. Opens the browser for authentication and waits (up to 300 s) for the loopback callback on `127.0.0.1:8765`. On iOS and Android core cannot open a browser: it parks the authorize URL for `oauth_take_browser_url` instead. Since 2.3.4 a process running as root (the Linux posture daemon) opens the page in the browser of the signed-in desktop user, as that user and with a fixed system `PATH`; with no such user, or several, the sign-in is refused with an error. A Windows posture running elevated or as a service does not open a browser either. `oauth_signout_internal`'s logout page follows the same rule. Signing in never turns a loop on (only `agentic_set_protection` does); if protection is already on, the Assistant starts working with the new session. Returns status message.
 
 #### oauth_refresh_internal
 
@@ -1848,6 +1852,14 @@ get_divergence_engine_status() -> String
 
 Get engine status as JSON: running state, interval, last run timestamp, model age, last verdict, `ticker_last_tick_at` / `ticker_stalled` (liveness of the driver; `running` is configuration), `adjudication_mode` (the mode the engine runs in now) and `adjudication_auto` (2.0.0: that mode was resolved from the LLM connection rather than pinned).
 
+Since 2.3.4 the status also carries:
+- `nested_scope`: the grading of the conversations an agent starts from another one against the human at the root of their chain, as counts since the process started: `mode` (the published position: `off`, `count` or `apply`), `ticks`, `graded`, `escalated_claims`, `escalated_declarations`, `reported` (escalations reported as evidence, `apply` only), `exempt_by_text_hint`, `unmeasured` (conversations not graded, by reason), `records_dropped`, `tracked`. Blank while the mode is `off` and no tick was counted.
+- `params_switches`: the params switches a start holds off until the published params are known, as on `get_attack_pattern_detector_status`.
+- `reliefs`: the reliefs this engine's ticks applied, in the shape of the detector's `reliefs` (see `get_attack_pattern_detector_status` and `get_detection_relief_log`).
+- In `session_binding`: `runs_here` (the binding by tool-call time runs on this platform: switched on here and an agent listed whose transcript store has a root here) and `launch_reads` (how the reads of the agents' launches ended: `answered`, `held_back`, `timed_out`, `failed`, `no_helper`, and the reading slot's `slot`, `abandoned`, `abandoned_running`, `late_answers_discarded`). `tool_call_binding_enabled` now reads this platform's entry of the published platform list.
+
+Over MCP the `get_divergence_engine_status` tool serves `nested_scope`, `params_switches`, `reliefs`, `session_binding` and the ticker lane blank: operator information.
+
 **MCP tools**: Four of these methods are exposed as MCP tools: `get_behavioral_model`, `get_divergence_verdict`, `get_divergence_history`, and `get_divergence_engine_status`.
 
 `upsert_behavioral_model` and `upsert_behavioral_model_from_raw_sessions` were **retired from MCP on 2026-09-09** (their names are held in `FORBIDDEN_MCP_MUTATORS` in `src/mcp/handler.rs` so the route-table test asserts their absence). The RPCs remain, on the operator plane only: the host-side transcript observer is the sole shipped model producer, and a window that arrives over RPC claiming the observer's `-observer` instance id is rewritten to `-pushed` at intake (`pushed_instance_id`) so it cannot inherit the policy plane's observer exemptions.
@@ -1966,6 +1978,20 @@ budget, a check that could not run, or a failed order), `last_order_at` and
 `last_error` (empty when the last order was answered) and `last_source`
 (`helper` or `in_process`). The other fields are unchanged, so a consumer
 that parses the status as before keeps working.
+
+Since 2.3.4 the status also carries:
+- `last_tick_phases`: where the last tick of this process spent its time, in milliseconds per phase (`inputs_ms`, `enrichment_ms`, `input_hash_ms`, `detection_ms`, `deterministic_leg_ms`, `adjudication_ms`, `carry_forward_ms`, `recording_ms`, `total_ms`), `ended_at`, `outcome` (`applied`, `withheld`, `skipped_unchanged`, `cleared`, `ended_early`), the sizes it worked on (`sessions`, `file_events`, `task_access_events`, `carried_findings`) and `unmeasured`: one entry per measurement the tick could not complete, in the order it took them (`reason`, `measured` of `requested` where the measurement counts them, and the helper `order` concerned). A tick with an `unmeasured` entry is a degraded tick (`content_scan_degraded`); it holds the file-event evidence window, and the next fully measured tick evaluates the held events again.
+- `open_file_naming`: the naming of the open files the live scan read: `last_batch_at`, `partial_processes_last_batch`, `unanswered_handles_last_batch`, `reader` (the reader's name queries: waiting, given up, left at its host-wide limit; `null` when the reader does not report them) and `capped_batches_total`. The coverage record's `open_file_names` row reads it.
+- `params_switches`: the params switches a start holds off until the published params are known: `held`, `since`, `released_at`, `released_by` (`known`: the published values arrived; `bound`: the time bound passed first) and `bound_secs`. Blank (`since` null) in a process that never held them, such as a CLI one-shot.
+- `params_skipped_entries`: the entries of the published params in force that this process could not read and skipped, one row per `model` and `list` with its `class` (`relief`, `detection`, `informational`) and `skipped` count. A skipped relief entry relieves nothing; a skipped detection entry is less detection, and the coverage record's `published_params` row reads degraded. Empty while every model reads whole; the helper's own copy is reported by that coverage row.
+- `reliefs`: the reliefs, demotions and suppressions this detector's ticks applied, since the process started: `since`, `firings_total`, `firings_last_tick`, `params_version` (the params the last tick graded with) and `counts` (`relief`, `effect`, `check`, `count`; `effect` is `suppress`, `demote`, `relieve` or `withdrawn`, see `get_detection_relief_log`). Not persisted.
+- The helper's live record of the running processes (app path): `process_events_relay_live_events_total`, `process_events_relay_live_omitted_total`, `process_events_relay_live_refused_total`, `process_events_relay_live_pruned_total`, `process_events_relay_live_tracked` and `process_events_relay_live_kept` (`null` standalone or before a relay was answered, `false` from a helper that keeps none).
+- `process_lineage_agent_binding_unverified_creator_total`, `process_lineage_agent_identity_unlisted_total` and `process_lineage_agent_identity_switches_unread_total`: what the lineage could not confirm of an agent's processes, since the process started.
+- In `transcript_provenance`: `persisted_records_unread` (records a later build wrote, kept as written); `enabled` now reads this platform's entry of the published platform list.
+
+Over MCP the `get_vulnerability_detector_status` tool serves these fields blank or zero, and since 2.3.4 also the kernel process-event and lineage counters (`process_events_*`, `process_lineage_*`, `kernel_*`, `task_access_edges`): operator information.
+
+Since 2.3.4 the stored findings are also graded again when a verified download puts another version of the published detection models in force (the detector params, the agent visibility params, the sensitive-path catalog), not only when the build changes. The status carries `last_params_regrade` (object, absent before the first such pass) beside `last_regrade`: the same summary (`at`, `detector_version`, `previous_version`, `examined`, `lowered`, `raised`, `unchanged`, `kept_without_evidence`, `regraded_from_shape`). When one pass had both causes, the two fields hold the same summary. Both summaries gain `params_version` and `previous_params_version` (objects with `detector_params`, `agent_visibility_params`, `sensitive_paths`, the published signatures; `previous_params_version` is null when the history predates the params stamp). `params_version` names the models in force at the pass, whether or not a verified download put them there: a build pass that ran at the start's bound may name the embedded or kept models. `last_regrade.params_version` can be older than the history's current stamp after a later params-only pass. The MCP plane serves both summaries with `params_version` and `previous_params_version` null.
 
 #### debug_run_vulnerability_detector_tick
 
@@ -2193,6 +2219,20 @@ clear_tick_recording() -> String
 
 Delete the tick recording (2.3.3). The switch stays as it is: a recording that is on continues in a new segment once the clear is done. Returns `{"success": true}` once every segment is gone. Otherwise `{"success": false, "error": "..."}` (the directory is held by another process, a segment could not be deleted, the writer did not answer within a few seconds, or the call does not reach the process that runs the detector); the clear then stays owed: nothing is recorded meanwhile, it is retried every 30 seconds and at the next start, and `get_tick_recording_status` reports `clear_owed` and `last_clear_error` until it completes. Deleting is always possible, demo mode included. `clear_detections` with `attack_patterns: true` deletes the recording as well. Operator-only: not an MCP tool.
 
+#### get_detection_relief_log
+
+```
+get_detection_relief_log() -> String
+```
+
+Read-only (2.3.4). Which relief, demotion and suppression of the attack-pattern detector and of the divergence engine fired, as JSON:
+- `since` (when this process started counting) and `platform`;
+- `counts`: one row per `engine` (`attack_pattern`, `divergence`), `relief`, `effect` and `check` (for the divergence engine, the evidence category), with its `count`;
+- `by_params_version`: the same counts per params version the ticks graded with (`params_version`, `since`, `counts`), up to four versions, the most recent last;
+- `recent`: the latest firings, oldest first, at most `ring_capacity` per engine: `engine`, `relief`, `effect`, `check`, `finding_key`, `at` (the moment the tick evaluated the inputs the relief fired on) and `platform`; `traces_dropped_total` counts the traces the bound let go.
+
+`effect` is `suppress` (no finding: the event or candidate was dropped, or the finding removed from the report), `demote` (the grade was lowered), `relieve` (the grade stands, but a fact that would hold it was not counted, so the score or the adjudicator may move it) or `withdrawn` (a demotion was withdrawn by its veto and the finding kept its grade). A trace names no path, file content or command line: `finding_key` is the finding's key (for a suppression, the key the finding would have carried). The counts start again at each process start and nothing is persisted or sent anywhere. Each engine's totals are also on its status (`reliefs` on `get_attack_pattern_detector_status` and `get_divergence_engine_status`). Operator-only: not an MCP tool (`FORBIDDEN_MCP_READS`), and the status fields are served blank over MCP.
+
 ### Recurrence-Aware Dismissal Rules
 
 Operator-only dismissal-rule plane: every `agentic_*_dismissal*` RPC mutates EDAMAME's local dismissal store and is **not** exposed via MCP (per the observer-independence policy). Rules dismiss vulnerability or divergence findings under explicit scopes (`finding`, `process_for_check`, `process_lineage`, `process_and_material_class`, `agent_workspace_pattern`, `folder_context`) with optional TTL and a severity ceiling that controls whether the rule may suppress CRITICAL findings.
@@ -2388,7 +2428,7 @@ On-demand, guardrailed LLM coaching over the deterministic augmentation aggregat
 generate_augmentation_coach_insight(kind: String, window_minutes: u64, agent_type: String, workspace_slug: String) -> String
 ```
 
-Generate (or return a cached) one coach insight for a template `kind` over the scoped aggregate. `window_minutes` / `agent_type` / `workspace_slug` scope the aggregate exactly like `get_self_augmentation_report` (empty strings = all, `0` = 24h default). Since 2.0.3 the user's own agent writes the insight first: each detected agent CLI (Claude Code, Codex, Cursor) in turn, read-only and ephemeral, so the agent reviews its own setup; the configured AI provider (EDAMAME Portal or the user's key) answers only when no CLI is installed or none answers. Fallible envelope: `{"success": true, "cache_hit": bool, "insight": {...CoachInsightRecord...}}` on success (the UI renders `insight.envelope` and badges `insight.transport`: `agent_cli:<agent>` | `portal` | `byo:<provider>`), `{"success": false, "error": "..."}` on failure (unknown `kind`, no transport available, every transport failed, or the produced envelope was rejected by the validator). A cached insight is returned while its transport is still available.
+Generate (or return a cached) one coach insight for a template `kind` over the scoped aggregate. `window_minutes` / `agent_type` / `workspace_slug` scope the aggregate exactly like `get_self_augmentation_report` (empty strings = all, `0` = 24h default). Since 2.0.3 the user's own agent writes the insight first: each detected agent CLI (Claude Code, Codex, Cursor) in turn, read-only and ephemeral, so the agent reviews its own setup (since 2.3.4 run as the user's own account, see In-Agent Fix Runs); the configured AI provider (EDAMAME Portal or the user's key) answers only when no CLI is installed or none answers. Fallible envelope: `{"success": true, "cache_hit": bool, "insight": {...CoachInsightRecord...}}` on success (the UI renders `insight.envelope` and badges `insight.transport`: `agent_cli:<agent>` | `portal` | `byo:<provider>`), `{"success": false, "error": "..."}` on failure (unknown `kind`, no transport available, every transport failed, or the produced envelope was rejected by the validator). A cached insight is returned while its transport is still available.
 
 #### get_augmentation_coach_insights
 
@@ -2410,13 +2450,15 @@ Return coach transport availability as JSON `CoachTransportStatus`: which LLM pr
 
 Operator-initiated "run it for me" fixes: send a rendered fix prompt (the CloudModel template, never LLM output) to a detected agent CLI with a report-listed workspace as cwd, launched in a real interactive terminal. Always behind an explicit UI confirmation dialog. Guardrails: the agent must have a detected CLI on this host, and the workspace must already be present in the augmentation report. Not an MCP tool (operator-only, I1). Dispatch is three-arm: standalone calls the foundation directly; the desktop app path crosses the sandbox via the helper (which, running as SYSTEM/root, crosses back into the operator's desktop session to open the terminal); unsupported platforms error.
 
+Since 2.3.4 every program the helper or a root posture starts for the operator (an agent CLI, the fix terminal, the file manager, the sign-in browser) runs as the operator's own account, never as root or SYSTEM. The account is the one whose home directory the call names: a home that belongs to root, to a system account or to no account is refused, and every later step uses that account's home as the user database or the profile list records it. On Windows the program starts with the logon of a session the account has open (an interactive window needs a connected session); with none the start is refused. A posture that runs elevated (as administrator while UAC is on), as a service or outside a signed-in session starts none of these programs and answers with an error saying why. Nothing falls back to the privileged identity.
+
 #### run_fix_prompt_in_workspace_interactive
 
 ```
 run_fix_prompt_in_workspace_interactive(agent_type: String, workspace_path: String, prompt: String) -> String
 ```
 
-Human-in-the-loop fix run: opens a real terminal window in the operator's desktop session, seeds the fix prompt, and launches the agent's normal interactive TUI so its own approval UI gates each tool call — the operator reads and confirms every step. No auto-approve / print-mode flag (`-p`, `--force`, `--trust`, `exec`) is passed. Session persistence is ON, so the resulting session is recorded and re-graded by the transcript observer like any other. On desktop the privileged helper (SYSTEM on Windows, root on macOS) crosses into the operator's active session to open the terminal (`WTSQueryUserToken` + `CreateProcessAsUserW` on Windows, `launchctl asuser` on macOS); in standalone mode (posture; Linux has no helper) the daemon launches directly, dropping to the operator (`sudo -u` + `DISPLAY`/`XAUTHORITY` discovery on Linux). Fallible envelope: `{"success": true, "spawn": {...CoachFixSpawn: agent_type, binary, workspace_path, pid, command...}}` on success, `{"success": false, "error": "..."}` on failure (no CLI detected, workspace not in the report, terminal launch failed). Interactive runs are not log-captured — the operator watches the live terminal.
+Human-in-the-loop fix run: opens a real terminal window in the operator's desktop session, seeds the fix prompt, and launches the agent's normal interactive TUI so its own approval UI gates each tool call — the operator reads and confirms every step. No auto-approve / print-mode flag (`-p`, `--force`, `--trust`, `exec`) is passed. Session persistence is ON, so the resulting session is recorded and re-graded by the transcript observer like any other. On desktop the privileged helper (SYSTEM on Windows, root on macOS) crosses into the operator's active session to open the terminal (`WTSQueryUserToken` + `CreateProcessAsUserW` on Windows, `launchctl asuser` on macOS); in standalone mode (posture; Linux has no helper) the daemon launches directly, dropping to the operator (`sudo -u` + `DISPLAY`/`XAUTHORITY` discovery on Linux). Fallible envelope: `{"success": true, "spawn": {...CoachFixSpawn: agent_type, binary, workspace_path, pid, command...}}` on success, `{"success": false, "error": "..."}` on failure (no CLI detected, workspace not in the report, terminal launch failed, and since 2.3.4 the account refused or without a connected session, or a posture running elevated: see above). Interactive runs are not log-captured — the operator watches the live terminal.
 
 ### Agent Fleet Command Centre
 
@@ -2652,7 +2694,7 @@ Only the runtime owner (the app, the posture daemon) applies a policy: about 5 s
 get_managed_configuration_status() -> ManagedConfigurationStatusAPI
 ```
 
-What the organization manages, read fresh from the OS policy store and merged with the accepted Hub-managed configuration (below): `managed`, `organization_name`, `policy_source` (`configuration_profile` / `group_policy` / `unsupported`), `secrets_status` (`loaded`, `absent`, `invalid`, `insecure_permissions`, `unreadable`, `unsupported`, `unavailable` = helper not reachable, `not_read`), `managed_keys`, the managed values (`hub_email`, `llm_provider`, `llm_model`, `llm_base_url`, `protection_enabled`, `assistant_level`, `network_monitoring_consent`, `share_ai_failure_details`, `capture_enabled`, `file_monitor_enabled`, `lan_auto_scan` (2.0.5), `hide_ai_settings`), the locks (`hub_enrollment_locked`, `llm_locked`, `protection_locked`, `monitoring_locked`), `has_hub_pin` / `has_llm_api_key` (presence only, never the secret), `errors` (last apply and parse problems), `last_applied` (RFC 3339), `hub_configuration_applied` (2.0.5: an accepted Hub-managed configuration is part of these values), `portal_key_source` (2.3.2: where the Portal key in use came from, `hub` = the domain's enrollment, `mdm` = the organization's secrets file, `operator` = posture's `EDAMAME_LLM_API_KEY` / `agentic_set_edamame_api_key`, empty without a key; never the key. While `hub` with the device connected, or `mdm` with the policy naming the Portal, the AI connection is the organization's: `agentic_set_llm_config` to another provider, `oauth_signout_internal` and `agentic_set_edamame_api_key` are refused with the `managed:` reason; the key is released, and the refusal lifts, when the device signs out of the Hub, the Hub retires the configuration, the user declines it, or the policy withdraws the key) and `policy_conflicts` (2.3.2: the policy keys whose required value differs from what the device runs, in order: `HubEmail`, `LLMProvider`, `ProtectionEnabled`, `AssistantLevel`, `CaptureEnabled`, `FileMonitorEnabled`, `LanAutoScan`). `ManagedConfigurationChanged` fires after every apply, every Hub configuration answer or retirement, and every key release.
+What the organization manages, read fresh from the OS policy store and merged with the accepted Hub-managed configuration (below): `managed`, `organization_name`, `policy_source` (`configuration_profile` / `group_policy` / `unsupported`), `secrets_status` (`loaded`, `absent`, `invalid`, `insecure_permissions`, `unreadable`, `unsupported`, `unavailable` = helper not reachable, `not_read`), `managed_keys`, the managed values (`hub_email`, `llm_provider`, `llm_model`, `llm_base_url`, `protection_enabled`, `assistant_level`, `network_monitoring_consent`, `share_ai_failure_details`, `capture_enabled`, `file_monitor_enabled`, `lan_auto_scan` (2.0.5), `hide_ai_settings`), the locks (`hub_enrollment_locked`, `llm_locked`, `protection_locked`, `monitoring_locked`), `has_hub_pin` / `has_llm_api_key` (presence only, never the secret), `errors` (last apply and parse problems), `last_applied` (RFC 3339), `hub_configuration_applied` (2.0.5: an accepted Hub-managed configuration is part of these values), `portal_key_source` (2.3.2: where the Portal key in use came from, `hub` = the domain's enrollment, `mdm` = the organization's secrets file, `operator` = posture's `EDAMAME_LLM_API_KEY` / `agentic_set_edamame_api_key`, empty without a key; never the key. While `hub` with the device connected, or `mdm` with the policy naming the Portal, the AI connection is the organization's: `agentic_set_llm_config` to another provider, `oauth_signout_internal` and `agentic_set_edamame_api_key` are refused with the `managed:` reason; the key is released, and the refusal lifts, when the device signs out of the Hub, the Hub retires the configuration, the user declines it, or the policy withdraws the key) and `policy_conflicts` (2.3.2: the policy keys whose required value differs from what the device runs, in order: `HubEmail`, `LLMProvider`, `ProtectionEnabled`, `AssistantLevel`, `CaptureEnabled`, `FileMonitorEnabled`, `LanAutoScan`). `ManagedConfigurationChanged` fires after every apply, every Hub configuration answer or retirement, and every key release. Since 2.3.4 a managed `lan_auto_scan` is applied per network: each network the device joins is given the organization's value (once per network when the key is unlocked, after which the user's own switch stands; at every network change when it is locked).
 
 ### reload_managed_configuration
 
@@ -2689,6 +2731,37 @@ decline_hub_managed_configuration(fingerprint: String) -> String
 ```
 
 Decline the pending configuration, or (2.3.3) stop the accepted one when `fingerprint` names the configuration in force: it stops being enforced (values stay as they are), the domain's Portal key is released, and the kept acceptance is forgotten, so the next sign-in to the domain asks again. Declining or stopping a `required` configuration disconnects the device from the domain (`"left_domain": true`), unless the device's own policy locks the Hub enrollment, which is refused. Same envelope as `accept_hub_managed_configuration`.
+
+---
+
+## Caller Check
+
+The local RPC server checks who calls it (2.3.4). The server resolves each connection to the local process at its other end, from the kernel's record of the client end and from the processes holding the socket, read when the connection is accepted and again at each call, and reads the process lineage to class the caller: `self` (the server's own process), `not_agent`, `agent` (a process that descends from an observed AI agent) or `unidentified`. Every RPC method has a class: `read`, `guarded_read`, `operator`, `degrading`, `host_act` or `human_act`. Every call to a method that is not a plain `read` is checked and recorded with its caller and the decision the check would take.
+
+2.3.4 ships in `record` mode: nothing is refused, and the record says what `enforce` would have refused. While the process lineage is not fed (protection off, or the process sensor not running) the check records only. On the app path the EDAMAME Helper applies its own rule to its order channel (its peer must be the installed EDAMAME application), also in `record` mode in 2.3.4. Neither RPC below is an MCP tool (`FORBIDDEN_MCP_READS`), and there is no clear: the record is the observer's.
+
+**Source**: `api/api_caller_check.rs`
+
+### get_caller_check_status
+
+```
+get_caller_check_status() -> CallerCheckStatusAPI
+```
+
+The check's state:
+- `mode` (`record` or `enforce`), `mode_source` (`managed`, `embedded`, `kept_copy`, `published`), `managed_mode` (the mode an organization pinned; empty without one) and `refusals_enabled` (`false` in 2.3.4: the check records what `enforce` would do and refuses nothing);
+- `fed` (the process lineage is fed, the condition of any refusal), `fed_epoch` (moves when the lineage becomes fed again) and `unfed_reason` (`not_drained`, `no_consumer`, `no_sensor`, `rundown_pending`; empty while fed);
+- the reads: `connections_accepted`, `calls_checked`, `reads_unmeasured`, `accept_reads_skipped`, `call_reads_skipped`, `reads_late`, `reads_after_close`, `holder_reads`, `kernel_only_reads`, `connections_unknown`, `holderless_connections`, `kernel_record_missing_connections`, `table_not_caught_up`, `relays_contended` and `connections_closed_at_epoch` (connections asked to close, once each, when the lineage became fed while no read had found their kernel record; clients reconnect);
+- the callers: `self_calls`, `not_agent_calls`, `unidentified_calls`, `agent_calls`, `would_refuse`, `recorded`, `record_entries_dropped` and `last_decision_at_ms`;
+- the Helper's rule on the app path: `caller_check_test_peers` (a development or test build of the Helper that accepts the peers its rule refuses; `false` on every shipped Helper), `helper_would_refuse`, `helper_refused` and `helper_unchecked`. Each is `null` when it was not read: no Helper on this path, no answer, or a Helper older than 2.3.4.
+
+### get_caller_check_record
+
+```
+get_caller_check_record() -> CallerCheckRecordAPI
+```
+
+The calls the check recorded: `notable` (the calls `enforce` would refuse, and the calls of `agent` and `unidentified` callers) and `other`, each oldest first and bounded (the oldest entries leave first, counted in `record_entries_dropped`). Each entry has `at_ms`, `connection`, `method`, `class`, `short_list` (one of the degrading methods `enforce` would refuse even to a caller it could not identify), `caller`, `route` (what settled the caller's class, or why it could not be settled), `agent` and `agent_by` (the agent named and how: `table` or `live_walk`), `processes` (`pid`, `start_ms`, `image`), `fed`, `mode`, `would_refuse`, `would_notify`, `would_finding` (`floor`, `low` or empty) and `refused`. No argument of a call is recorded. The record is kept in an owner-only file in the core's storage directory.
 
 ---
 
@@ -2964,7 +3037,9 @@ Return the OWASP GenAI crosswalk scorecard as JSON: static per-category coverage
 get_trust_controls_scorecard() -> String
 ```
 
-Return the Trust Controls (trustcontrols.ai) scorecard as JSON: static per-control coverage grades and enforcement flags (from the trustcontrols.ai catalog, encoded in `edamame_foundation::agent_trust_controls`) plus live finding attribution that reuses the same `OWASP-<id>` reference pipeline, with the `headline_status` derived directly from the attributed alertable/critical findings. The trustcontrols.ai counterpart to `get_owasp_scorecard`. Read-only, derived; no separate refresh. MCP-safe read.
+Return the Trust Controls (trustcontrols.ai) scorecard as JSON: static per-control coverage grades and enforcement flags (from the trustcontrols.ai catalog, encoded in `edamame_foundation::agent_trust_controls`) plus live finding attribution that reuses the same `OWASP-<id>` reference pipeline, with the `headline_status` derived directly from the attributed alertable/critical findings. The trustcontrols.ai counterpart to `get_owasp_scorecard`. Read-only, derived; no separate refresh.
+
+**Not an MCP tool (operator-only, 2.3.4: `FORBIDDEN_MCP_READS`).** Every control carries a `coverage_rationale`, the same content as the ATLAS scorecard's.
 
 ### get_atlas_scorecard
 
@@ -3057,7 +3132,7 @@ Read a single on-disk instruction artifact (skill / command / rule) body so the 
 reveal_path_in_file_manager(path: String) -> String
 ```
 
-Reveal a transcript or instruction path in the OS file manager (Finder / Explorer / xdg-open). On macOS the sandboxed app cannot open paths under the real home via `Uri.file`; this RPC runs on the privileged helper (or in-process under `standalone`), resolves dash-encoded workspace slugs such as `-Users-me-code-repo` to `~/.claude/projects/<slug>` when present, confines the target under the user's home, and opens it. Returns JSON `{"success": bool, "opened_path": "...", "error": "..."}`.
+Reveal a transcript or instruction path in the OS file manager (Finder / Explorer / xdg-open). On macOS the sandboxed app cannot open paths under the real home via `Uri.file`; this RPC runs on the privileged helper (or in-process under `standalone`), resolves dash-encoded workspace slugs such as `-Users-me-code-repo` to `~/.claude/projects/<slug>` when present, confines the target under the user's home, and opens it. Returns JSON `{"success": bool, "opened_path": "...", "error": "..."}`. Since 2.3.4 the file manager opens as the account that owns the home (in that account's own session on Windows); the rules of In-Agent Fix Runs apply.
 
 ---
 

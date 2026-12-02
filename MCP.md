@@ -42,7 +42,9 @@ The MCP tool surface therefore keeps observer state and operator control actions
 | Read vulnerability findings / history / detector status | YES (read-only) | EDAMAME app, edamame_cli RPC |
 | Read active dismissal rules + audit log | YES (read-only) | EDAMAME app, edamame_cli RPC |
 | Read agent visibility (MCP inventory + findings, component inventory, capability graph + reachability + effective capabilities, recursion, agent inventory, flight recorder, drift timelines, data-flow / memory / A2A maps, OWASP scorecard, subprocess usage, harness efficacy, fleet overview / failure clusters) | YES (read-only) | EDAMAME app, edamame_cli RPC |
-| Read the ATLAS coverage scorecard (`get_atlas_scorecard`) | **NO** | EDAMAME app, edamame_cli RPC |
+| Read the ATLAS or Trust Controls coverage scorecard (`get_atlas_scorecard`, `get_trust_controls_scorecard` since 2.3.4) | **NO** | EDAMAME app, edamame_cli RPC |
+| Read the detection relief log (`get_detection_relief_log`, 2.3.4; the engines' `reliefs` status fields are served blank) | **NO** | edamame_cli RPC |
+| Read the local RPC caller check's status and record (`get_caller_check_status`, `get_caller_check_record`, 2.3.4) | **NO** | edamame_cli RPC |
 | Turn whole-tick recording on or off, read its status, clear it (`set_tick_recording`, `get_tick_recording_status`, `clear_tick_recording`) | **NO** | edamame_cli RPC |
 | Add an identity to breach monitoring | YES (strengthens future observation) | EDAMAME app, edamame_cli RPC |
 | Remove an identity from breach monitoring | **NO** | `remove_pwned_email` RPC |
@@ -71,8 +73,10 @@ The corresponding **RPC** endpoints (`agentic_undo_action`, `agentic_undo_all_ac
 The policy is pinned in code by three lists in `src/mcp/handler.rs` (`mod observer_independence`), asserted by an in-crate route-table test and by the live `tools/list` integration test:
 
 - `REQUIRED_MCP_READS` -- visibility reads that MUST stay reachable over MCP (component inventory, flight recorder, structural runs, drift, data-flow maps, memory inventory, A2A graph, OWASP scorecard, subprocess usage).
-- `FORBIDDEN_MCP_READS` -- operator-only reads. Read-only is the usual justification for MCP exposure, but it is not sufficient when the payload is itself the hazard. Its entries: **`get_atlas_scorecard`** (every ATLAS row's `coverage_rationale` names the exact telemetry that backs, or fails to back, a detection claim, which in the reasoning plane reads as an evasion guide), `export_divergence_ingest_details` (transcript text and the human grants the policy plane grades against), `debug_get_process_lineage` (which subprocesses the observer binds to an agent) and `get_tick_recording_status` (2.3.3: where the host's recorded detector inputs are kept and whether recording is on). They stay on the RPC + app operator surface.
-- `FORBIDDEN_MCP_MUTATORS` -- operator-only mutators (every dismissal / clear / reset, the visibility `refresh_*` projections, `set_transcript_observer_enabled`, `set_lan_auto_scan`, `remove_pwned_email`, the advisor undo pair, turning protection or a detection engine on or off (`agentic_set_protection`, `start_attack_pattern_detector` / `start_vulnerability_detector`, `start_divergence_engine`), `kill_process`, `agentic_approve_mcp_tool_baseline`, the whole-tick recording switch and its clear (`set_tick_recording`, `clear_tick_recording`, 2.3.3), and the two retired model-intake tools `upsert_behavioral_model` / `upsert_behavioral_model_from_raw_sessions`).
+- `FORBIDDEN_MCP_READS` -- operator-only reads. Read-only is the usual justification for MCP exposure, but it is not sufficient when the payload is itself the hazard. Its entries: **`get_atlas_scorecard`** (every ATLAS row's `coverage_rationale` names the exact telemetry that backs, or fails to back, a detection claim, which in the reasoning plane reads as an evasion guide), `export_divergence_ingest_details` (transcript text and the human grants the policy plane grades against), `debug_get_process_lineage` (which subprocesses the observer binds to an agent) `get_tick_recording_status` (2.3.3: where the host's recorded detector inputs are kept and whether recording is on), and since 2.3.4 `get_trust_controls_scorecard` (its `coverage_rationale` is the same content as the ATLAS scorecard's), `get_detection_relief_log` (which reliefs, demotions and suppressions of the two engines fired, and on which findings) and `get_caller_check_status` / `get_caller_check_record` (whether the RPC caller check could name a caller now, and what it would refuse). They stay on the RPC + app operator surface.
+- `FORBIDDEN_MCP_MUTATORS` -- operator-only mutators (every dismissal / clear / reset, the visibility `refresh_*` projections, `set_transcript_observer_enabled`, `set_lan_auto_scan`, `remove_pwned_email`, the advisor undo pair, turning protection or a detection engine on or off (`agentic_set_protection`, `start_attack_pattern_detector` / `start_vulnerability_detector`, `start_divergence_engine`), `kill_process`, `agentic_approve_mcp_tool_baseline`, the whole-tick recording switch and its clear (`set_tick_recording`, `clear_tick_recording`, 2.3.3), the test hooks that forge an AI History record or a notification (`trigger_agentic_confirmed_notification`, `trigger_agentic_escalated_notification`, `trigger_domain_limit_notification`, 2.3.4), and the two retired model-intake tools `upsert_behavioral_model` / `upsert_behavioral_model_from_raw_sessions`).
+
+Since 2.3.4 every name on these two lists that is an RPC method is also in a class the local RPC caller check can refuse to a caller descending from an observed agent (asserted by a test; in 2.3.4 the check records and refuses nothing): what the MCP plane withholds from the observed agent, the RPC plane is not meant to serve it freely either.
 
 An entry is added to these lists when a new operator-only RPC lands; an entry is never removed to make a test pass.
 
@@ -361,7 +365,7 @@ Get rolling history of divergence verdicts. Returns time-ordered verdict entries
 
 ### `get_divergence_engine_status`
 
-Get the divergence engine runtime status: whether it is running, the configured analysis interval, last analysis timestamp, and model/verdict summary.
+Get the divergence engine runtime status: whether it is running, the configured analysis interval, last analysis timestamp, and model/verdict summary. Operator information in the status is served blank over MCP: the session-binding counts, the ticker lane, and since 2.3.4 the nested grading, the params switches and the relief counts.
 
 **Parameters**: None
 
@@ -394,7 +398,7 @@ Get the latest vulnerability findings from model-independent heuristic checks. R
 
 ### `get_vulnerability_detector_status`
 
-Get the current status of the attack pattern detector: enabled state, evaluation interval, last run timestamp, and latest finding count.
+Get the current status of the attack pattern detector: enabled state, evaluation interval, last run timestamp, and latest finding count. Operator information in the status is served blank or zero over MCP: the ticker lane, and since 2.3.4 the tick's phases, the open-file naming, the params switches and skipped entries, the relief counts, and the kernel process-event and lineage counters.
 
 **Parameters**: None
 
